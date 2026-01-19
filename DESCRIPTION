@@ -1,0 +1,39 @@
+Package: AGen
+Type: Package
+Title: Adversarial Genetics: C++ Backed Synthetic Data Generation
+Version: 0.99.0
+Date: 2026-01-19
+Authors@R: 
+    person("Dany", "Mukesha", , "danymukesha@gmail.com", 
+            role = c("aut", "cre"),
+           comment = c(ORCID = "0009-0001-9514-751X"))
+Description: Implements Generative Adversarial Networks (GANs) to create 
+    synthetic, privacy-preserving genomic data. Maintains statistical 
+    power and linkage disequilibrium structures to facilitate data sharing.
+License: Artistic-2.0
+Encoding: UTF-8
+LazyData: true
+SystemRequirements: C++11
+LinkingTo: Rcpp, RcppArmadillo
+biocViews: Genetics, Infrastructure, DataRepresentation
+Depends: 
+    R (>= 4.2.0),
+    methods,
+    SummarizedExperiment
+Imports:
+    Rcpp,
+    ggplot2,
+    stats
+Collate:
+    'zzz.R'
+    'RcppExports.R'
+    'AGen-class.R'
+    'utils.R'
+    'train.R'
+    'generate.R'
+    'evaluate.R'
+RoxygenNote: 7.3.2
+Suggests: 
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr

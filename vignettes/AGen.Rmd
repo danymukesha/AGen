@@ -1,0 +1,202 @@
+---
+title: "Using AGen with Real Genotype Data"
+author: "Dany Mukesha"
+package: AGen
+date: "`r Sys.Date()`"
+abstract:
+  Designed to take a genetic genotype matrix (typically SNP data),
+  train a Generative Adversarial Network (GAN) to learn the underlying
+  distribution (including Linkage Disequilibrium structures), and generate
+  synthetic, privacy-preserving data.
+output: 
+  BiocStyle::html_document:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{Using AGen with Real Genotype Data}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r style, echo=FALSE, results='asis'}
+BiocStyle::markdown()
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 8,
+  fig.height = 6,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+## Installation
+
+Since `AGen` relies on `RcppArmadillo`, you need a working C++ compiler.
+
+*   **Windows**: Install [Rtools](https://cran.r-project.org/bin/windows/Rtools/).
+*   **macOS**: Install Xcode command line tools (`xcode-select --install`).
+*   **Linux**: Ensure `gcc` and `g++` are installed.
+
+```{r}
+library(AGen)
+library(SummarizedExperiment)
+library(ggplot2)
+```
+
+## Data Preparation
+
+The C++ engine expects a matrix of integers `0, 1, 2` representing the number
+of alternative alleles.
+
+### Loading Data
+
+In a real-world scenario, you likely have data in VCF or PLINK format.
+Bioconductor's `VariantAnnotation` or external tools like `SNPRelate` are best
+for loading these files.
+
+> **Note:** For this vignette, we will simulate a dataset that *looks* like 
+real GWAS data (with specific Minor Allele Frequencies) to ensure the code is
+runnable. If you have a VCF file, simply replace the `real_geno` matrix 
+creation step with your VCF loading logic.
+
+```{r}
+set.seed(42)
+
+# --- SIMULATION OF REAL DATA (Replace this block with your data loading) ---
+# Let's simulate 100 individuals and 500 SNPs
+n_samples <- 100
+n_snps <- 500
+
+# Simulate varying MAF (e.g., most SNPs are rare)
+maf_dist <- rbeta(n_snps, 0.5, 5) 
+
+real_geno <- matrix(NA, nrow = n_samples, ncol = n_snps)
+for(i in 1:n_snps) {
+  real_geno[,i] <- rbinom(n_samples, 2, maf_dist[i])
+}
+rownames(real_geno) <- paste0("Patient_", 1:n_samples)
+colnames(real_geno) <- paste0("RS", 1:n_snps)
+# ---------------------------------------------------------------------------
+
+# Create the AGenData object
+ag_data <- new("AGenData", 
+               SummarizedExperiment(assays = list(counts = real_geno)))
+
+cat("Loaded", n_samples, "individuals and", n_snps, "SNPs.\n")
+```
+
+### Handling Missing Data
+
+The C++ GAN implementation in `AGen` automatically handles `NA` values by
+imputing them to heterozygosity (value `1`). However, for best results, you
+may want to perform basic QC (Quality Control) first:
+
+```r
+# Example: Filter out SNPs with > 10% missingness (simulated here)
+# In real data: apply(real_geno, 2, function(x) sum(is.na(x))/length(x))
+```
+
+## Training the GAN
+
+We now train the Generative Adversarial Network. Because the logic is in C++,
+this process is significantly faster than pure R or Python implementations
+with overhead.
+
+* `latent_dim`: The complexity of the noise vector.
+* `epochs`: How long to train. 500 is usually sufficient for a demo, but 
+  real GWAS data may require 1000+.
+* `batch_size`: 64 or 128 is standard.
+
+```{r}
+# Train the model (This runs the C++ backend)
+# We use 100 epochs for speed in this vignette. 
+# Increase to 500-1000 for better convergence on real data.
+model <- trainAGen(ag_data, 
+                   latent_dim = 100, 
+                   epochs = 100, 
+                   batch_size = 64, 
+                   lr = 0.0002)
+```
+
+## Generating Synthetic Data
+
+Once the model is trained, we can generate a synthetic cohort of any size.
+This is useful for augmenting datasets or creating a "sandbox" for algorithm
+development without privacy risks.
+
+```{R}
+# Generate 2000 synthetic individuals (twice the real cohort size)
+synthetic_data <- AGen::simulateSD(model, n = 2000)
+
+cat("Generated", nrow(assay(synthetic_data)), "synthetic individuals.\n")
+```
+
+## Evaluating Utility
+
+To ensure the synthetic data is useful for research, we must verify it
+preserves the statistical properties of the real data. The `evaluateUtility`
+function compares:
+
+1.  **MAF (Minor Allele Frequency)**: Should be highly correlated (>0.90).
+2.  **LD (Linkage Disequilibrium)**: Should preserve local correlations.
+
+```{r}
+eval_results <- evaluateUtility(ag_data, synthetic_data)
+
+# Access metrics
+print(paste("MAF Correlation:", round(eval_results$maf_correlation, 4)))
+print(paste("LD MAE (Lower is better):", round(eval_results$ld_mae, 4)))
+
+# Visualize the MAF correlation
+print(eval_results$maf_plot)
+```
+
+### Interpretation
+* If MAF Correlation is high, the synthetic data captures the allele distribution.
+* If the plot points deviate significantly from the diagonal line, the model may be underfitted. Consider increasing `epochs` or `latent_dim`.
+
+## Exporting for Sharing
+
+Since the synthetic data is a standard `SummarizedExperiment` object, you can export it easily.
+
+### Export to PLINK format
+
+```{r}
+# Write the genotype matrix to a PLINK raw file format
+# .raw file format: FID, IID, PAT, MAT, SEX, PHEN, SNP1, SNP2, ...
+syn_mat <- assay(synthetic_data)
+fids <- rep(0, nrow(syn_mat)) # Placeholder Family ID
+iids <- rownames(syn_mat)
+
+# Combine into a data frame
+plink_df <- data.frame(FID = fids, IID = iids)
+plink_df <- cbind(plink_df, syn_mat)
+
+# Write to disk
+write.table(plink_df, file = "synthetic_cohort.raw", 
+            quote = FALSE, row.names = FALSE, col.names = FALSE)
+cat("Synthetic data exported to 'synthetic_cohort.raw'.\n")
+```
+
+### Export to RDS (R Binary)
+
+```{r}
+saveRDS(synthetic_data, "synthetic_ag_data.rds")
+```
+
+## Privacy Disclaimer
+
+While `AGen` generates data that looks statistically similar to the original cohort, standard GANs do not formally guarantee Differential Privacy (DP). 
+
+* **Do Not Use For Clinical Decisions.**
+* **Membership Inference Attacks**: It is theoretically possible to check if a specific individual was in the training set (though unlikely with large datasets).
+*   If you require formal privacy guarantees, you should modify the loss function in `src/AGen_core.cpp` to include a gradient noise penalty (DP-SGD).
+
+## Session Info
+
+```{r}
+sessionInfo()
+```
